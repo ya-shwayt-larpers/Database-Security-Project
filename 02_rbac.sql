@@ -90,6 +90,7 @@ INSERT INTO dbo.Permissions (Role, Permission) VALUES
 (N'Admin', N'Attendance_Edit'),
 (N'Admin', N'Users_Manage'),
 (N'Admin', N'Course_PublicInfo'),
+(N'Admin', N'Students_View'),
 -- Instructor
 (N'Instructor', N'Profile_View'),
 (N'Instructor', N'Profile_Edit'),
@@ -98,12 +99,14 @@ INSERT INTO dbo.Permissions (Role, Permission) VALUES
 (N'Instructor', N'Attendance_View'),
 (N'Instructor', N'Attendance_Edit'),
 (N'Instructor', N'Course_PublicInfo'),
+(N'Instructor', N'Students_View'),
 -- TA
 (N'TA', N'Profile_View'),
 (N'TA', N'Profile_Edit'),
 (N'TA', N'Attendance_View'),
 (N'TA', N'Attendance_Edit'),
 (N'TA', N'Course_PublicInfo'),
+(N'TA', N'Students_View'),
 (N'TA', N'RoleRequest_Submit'),
 -- Student
 (N'Student', N'Profile_View'),
@@ -252,6 +255,38 @@ BEGIN
                   (SELECT CourseID FROM dbo.Courses WHERE InstructorID = @InstructorID))
            OR (@Role = N'TA'         AND a.CourseID IN
                   (SELECT CourseID FROM dbo.TA_Courses WHERE TAID = @TAID)) );
+END;
+GO
+
+
+---------------<< 4.5 view students (by role scope) >>----------------
+-- Admin: all students.  Instructor: students enrolled in own courses.
+-- TA: students enrolled in the courses assigned to the TA.
+CREATE OR ALTER PROCEDURE dbo.sp_Students_View
+    @UserID   INT,
+    @CourseID INT = NULL      -- اختياري: كورس واحد بس
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Role NVARCHAR(20), @Clearance INT;
+    EXEC dbo.sp_Rbac_Check @UserID, N'Students_View', @Role OUTPUT, @Clearance OUTPUT;
+    -- TODO MLS (No Read Up) / Inference / Flow
+
+    DECLARE @InstructorID INT, @TAID INT;
+    SELECT @InstructorID = InstructorID, @TAID = TAID
+    FROM dbo.Users
+    WHERE UserID = @UserID;
+
+    SELECT s.StudentID, s.FullName, s.Email, s.Department, e.CourseID
+    FROM dbo.Students s
+    JOIN dbo.Enrollments e ON e.StudentID = s.StudentID
+    WHERE (@CourseID IS NULL OR e.CourseID = @CourseID)
+      AND (   @Role = N'Admin'
+           OR (@Role = N'Instructor' AND e.CourseID IN
+                  (SELECT CourseID FROM dbo.Courses WHERE InstructorID = @InstructorID))
+           OR (@Role = N'TA'         AND e.CourseID IN
+                  (SELECT CourseID FROM dbo.TA_Courses WHERE TAID = @TAID)) )
+    ORDER BY e.CourseID, s.StudentID;
 END;
 GO
 
@@ -610,6 +645,9 @@ GRANT EXECUTE ON dbo.sp_Profile_Edit TO SRMS_Admin, SRMS_Instructor, SRMS_TA;
 GRANT EXECUTE ON dbo.sp_Grades_View TO SRMS_Admin, SRMS_Instructor, SRMS_Student;
 GRANT EXECUTE ON dbo.sp_Grades_Edit TO SRMS_Admin, SRMS_Instructor;
 
+-- الطلاب (التقييد جوه الـ Procedure)
+GRANT EXECUTE ON dbo.sp_Students_View TO SRMS_Admin, SRMS_Instructor, SRMS_TA;
+
 -- الحضور
 GRANT EXECUTE ON dbo.sp_Attendance_View TO SRMS_Admin, SRMS_Instructor, SRMS_TA, SRMS_Student;
 GRANT EXECUTE ON dbo.sp_Attendance_Edit TO SRMS_Admin, SRMS_Instructor, SRMS_TA;
@@ -631,6 +669,8 @@ DENY EXECUTE ON dbo.sp_Profile_Edit TO SRMS_Student, SRMS_Guest;
 
 DENY EXECUTE ON dbo.sp_Grades_View  TO SRMS_TA, SRMS_Guest;
 DENY EXECUTE ON dbo.sp_Grades_Edit  TO SRMS_TA, SRMS_Student, SRMS_Guest;
+
+DENY EXECUTE ON dbo.sp_Students_View TO SRMS_Student, SRMS_Guest;
 
 DENY EXECUTE ON dbo.sp_Attendance_View TO SRMS_Guest;
 DENY EXECUTE ON dbo.sp_Attendance_Edit TO SRMS_Student, SRMS_Guest;
