@@ -164,4 +164,29 @@ SELECT RequestID, Status FROM dbo.RoleRequests WHERE RequestID = @req;
 
 -- cleanup
 DELETE FROM dbo.RoleRequests WHERE UserID = @s1;
+
+-- ===== sp_Students_View =====
+-- T22: TA -> sp_Students_View              expected: only students of courses 101 and 102
+EXECUTE AS USER = N'u_SRMS_TA';
+BEGIN TRY EXEC dbo.sp_Students_View @UserID = @ta; END TRY
+BEGIN CATCH PRINT CONCAT('T22 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+
+-- T23: TA asks for course 103 (not assigned)   expected: 0 rows
+EXECUTE AS USER = N'u_SRMS_TA';
+BEGIN TRY EXEC dbo.sp_Students_View @UserID = @ta, @CourseID = 103; END TRY
+BEGIN CATCH PRINT CONCAT('T23 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+
+-- T24: Student -> sp_Students_View         expected: Error 229
+EXECUTE AS USER = N'u_SRMS_Student';
+BEGIN TRY EXEC dbo.sp_Students_View @UserID = @s1; PRINT 'T24 FAIL: allowed'; END TRY
+BEGIN CATCH PRINT CONCAT('T24 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+
+-- T25: Admin -> sp_Students_View           expected: all enrollments (12 rows)
+EXECUTE AS USER = N'u_SRMS_Admin';
+BEGIN TRY EXEC dbo.sp_Students_View @UserID = @admin; END TRY
+BEGIN CATCH PRINT CONCAT('T25 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
 GO
