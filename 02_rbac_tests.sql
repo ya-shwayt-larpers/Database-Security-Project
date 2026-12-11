@@ -87,4 +87,81 @@ SELECT StudentID, CourseID, GradeValue FROM dbo.Grades WHERE StudentID = 1001 AN
 EXECUTE AS USER = N'u_SRMS_Instructor';
 EXEC dbo.sp_Grades_Edit @UserID = @inst, @StudentID = 1001, @CourseID = 101, @GradeValue = 80, @Published = 1;
 REVERT;
+
+-- ===== Part B: role requests =====
+DECLARE @req INT;
+DELETE FROM dbo.RoleRequests WHERE UserID = @s1;
+
+-- T13: Student submits a request           expected: OK
+EXECUTE AS USER = N'u_SRMS_Student';
+BEGIN TRY EXEC dbo.sp_RoleRequest_Submit @s1, N'TA', N'I want to help students'; PRINT 'T13 OK'; END TRY
+BEGIN CATCH PRINT CONCAT('T13 FAIL ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+SET @req = (SELECT TOP 1 RequestID FROM dbo.RoleRequests WHERE UserID = @s1 AND Status = N'Pending');
+
+-- T14: same request again                  expected: Error 51014
+EXECUTE AS USER = N'u_SRMS_Student';
+BEGIN TRY EXEC dbo.sp_RoleRequest_Submit @s1, N'TA', N'again'; PRINT 'T14 FAIL: allowed'; END TRY
+BEGIN CATCH PRINT CONCAT('T14 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+
+-- T15: Student asks for Instructor         expected: Error 51012
+DECLARE @tmp INT = @req;
+UPDATE dbo.RoleRequests SET Status = N'Denied' WHERE RequestID = @req;
+EXECUTE AS USER = N'u_SRMS_Student';
+BEGIN TRY EXEC dbo.sp_RoleRequest_Submit @s1, N'Instructor', N'skip a step'; PRINT 'T15 FAIL: allowed'; END TRY
+BEGIN CATCH PRINT CONCAT('T15 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+UPDATE dbo.RoleRequests SET Status = N'Pending' WHERE RequestID = @req;
+
+-- T16: Student calls ListPending / Review  expected: Error 229 twice
+EXECUTE AS USER = N'u_SRMS_Student';
+BEGIN TRY EXEC dbo.sp_RoleRequest_ListPending @s1; PRINT 'T16a FAIL: allowed'; END TRY
+BEGIN CATCH PRINT CONCAT('T16a Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+BEGIN TRY EXEC dbo.sp_RoleRequest_Review @s1, @req, N'Approved'; PRINT 'T16b FAIL: allowed'; END TRY
+BEGIN CATCH PRINT CONCAT('T16b Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+
+-- T17: Admin lists pending                 expected: 1 row
+EXECUTE AS USER = N'u_SRMS_Admin';
+EXEC dbo.sp_RoleRequest_ListPending @admin;
+REVERT;
+
+-- T18: invalid decision                    expected: Error 51015
+EXECUTE AS USER = N'u_SRMS_Admin';
+BEGIN TRY EXEC dbo.sp_RoleRequest_Review @admin, @req, N'Maybe'; PRINT 'T18 FAIL: allowed'; END TRY
+BEGIN CATCH PRINT CONCAT('T18 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+
+-- T19: Admin approves                      expected: OK, student1 becomes TA
+EXECUTE AS USER = N'u_SRMS_Admin';
+BEGIN TRY EXEC dbo.sp_RoleRequest_Review @admin, @req, N'Approved'; PRINT 'T19 OK: approved'; END TRY
+BEGIN CATCH PRINT CONCAT('T19 FAIL ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+SELECT UserID, Username, Role FROM dbo.Users WHERE UserID = @s1;
+SELECT RequestID, Status, ReviewedBy, ReviewDate FROM dbo.RoleRequests WHERE RequestID = @req;
+
+-- T20: review the same request again       expected: Error 51016
+EXECUTE AS USER = N'u_SRMS_Admin';
+BEGIN TRY EXEC dbo.sp_RoleRequest_Review @admin, @req, N'Approved'; PRINT 'T20 FAIL: allowed'; END TRY
+BEGIN CATCH PRINT CONCAT('T20 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE()); END CATCH
+REVERT;
+
+-- restore student1
+UPDATE dbo.Users SET Role = N'Student' WHERE UserID = @s1;
+DELETE FROM dbo.RoleRequests WHERE UserID = @s1;
+
+-- T21: new request, Admin denies           expected: Role stays Student
+EXECUTE AS USER = N'u_SRMS_Student';
+EXEC dbo.sp_RoleRequest_Submit @s1, N'TA', N'second try';
+REVERT;
+SET @req = (SELECT TOP 1 RequestID FROM dbo.RoleRequests WHERE UserID = @s1 AND Status = N'Pending');
+EXECUTE AS USER = N'u_SRMS_Admin';
+EXEC dbo.sp_RoleRequest_Review @admin, @req, N'Denied';
+REVERT;
+SELECT UserID, Username, Role FROM dbo.Users WHERE UserID = @s1;
+SELECT RequestID, Status FROM dbo.RoleRequests WHERE RequestID = @req;
+
+-- cleanup
+DELETE FROM dbo.RoleRequests WHERE UserID = @s1;
 GO
