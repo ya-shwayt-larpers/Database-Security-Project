@@ -1,8 +1,8 @@
 USE SRMS_DB;
 GO
 /*==============================================================================
-  02_RBAC.sql  -  Access Control (RBAC)                          Owner: Alaa
-  Run order: 01_schema -> 02_RBAC ->  99_seed_data
+  02_rbac.sql  -  Access Control (RBAC)                          Owner: Alaa
+  Run order: 01_schema -> 02_rbac -> 03 ... -> 99_seed_data
   Safe to run more than once.
 
   Contents:
@@ -12,9 +12,9 @@ GO
     4. View procedures          Course, Profile, Grades, Attendance
     5. Edit procedures          Profile, Grades, Attendance
     6. User management          sp_Users_Manage (Admin only)
-    7. GRANT / DENY / REVOKE    (must stay LAST: the procedures must exist first)
+    7. Role requests (Part B)   Submit, MyRequests, ListPending, Review
+    8. GRANT / DENY / REVOKE    (must stay LAST: the procedures must exist first)
 
-  Part B (role requests) is in 02b_role_requests.sql
   Tests are in sql/tests/02_rbac_tests.sql
 ==============================================================================*/
 
@@ -466,19 +466,139 @@ GO
 
 
 --------------------------------------------------------------------------------
--- 7. GRANT / DENY / REVOKE   (keep this section LAST)
+-- 7. ROLE REQUESTS (Part B)
+--    Student -> TA and TA -> Instructor. The role changes only when the Admin approves.
+--    DROP + CREATE (not CREATE OR ALTER) because this was the form that worked in DataGrip.
+--------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS dbo.sp_RoleRequest_Submit;
+DROP PROCEDURE IF EXISTS dbo.sp_RoleRequest_MyRequests;
+DROP PROCEDURE IF EXISTS dbo.sp_RoleRequest_ListPending;
+DROP PROCEDURE IF EXISTS dbo.sp_RoleRequest_Review;
+GO
+
+---------------<< 7.1 submit a request (Student / TA) >>----------------
+CREATE PROCEDURE dbo.sp_RoleRequest_Submit
+    @UserID        INT,
+    @RequestedRole NVARCHAR(20),
+    @Reason        NVARCHAR(500),
+    @Comments      NVARCHAR(500) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Role NVARCHAR(20), @Clearance INT;
+    EXEC dbo.sp_Rbac_Check @UserID, N'RoleRequest_Submit', @Role OUTPUT, @Clearance OUTPUT;
+
+    -- الترقيات المسموحة بس
+    IF NOT (   (@Role = N'Student' AND @RequestedRole = N'TA')
+            OR (@Role = N'TA'      AND @RequestedRole = N'Instructor'))
+        THROW 51012, N'This role upgrade is not allowed.', 1;
+
+    IF LEN(LTRIM(RTRIM(ISNULL(@Reason, N'')))) = 0
+        THROW 51013, N'A reason is required.', 1;
+
+    -- مينفعش أكتر من طلب معلّق
+    IF EXISTS (SELECT 1 FROM dbo.RoleRequests WHERE UserID = @UserID AND Status = N'Pending')
+        THROW 51014, N'You already have a pending request.', 1;
+
+    -- بنسجل الطلب بس. الـ Role في Users ما بيتغيرش هنا.
+    INSERT INTO dbo.RoleRequests (UserID, CurrentRole, RequestedRole, Reason, Comments, Status, RequestDate)
+    VALUES (@UserID, @Role, @RequestedRole, @Reason, @Comments, N'Pending', GETDATE());
+END;
+GO
+
+---------------<< 7.2 my requests (the requester sees the status) >>----------------
+CREATE PROCEDURE dbo.sp_RoleRequest_MyRequests
+    @UserID INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Role NVARCHAR(20), @Clearance INT;
+    EXEC dbo.sp_Rbac_Check @UserID, N'RoleRequest_Submit', @Role OUTPUT, @Clearance OUTPUT;
+
+    SELECT RequestID, CurrentRole, RequestedRole, Reason, Comments, Status, RequestDate, ReviewDate
+    FROM dbo.RoleRequests
+    WHERE UserID = @UserID
+    ORDER BY RequestDate DESC;
+END;
+GO
+
+---------------<< 7.3 pending requests (Admin) >>----------------
+CREATE PROCEDURE dbo.sp_RoleRequest_ListPending
+    @UserID INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Role NVARCHAR(20), @Clearance INT;
+    EXEC dbo.sp_Rbac_Check @UserID, N'Users_Manage', @Role OUTPUT, @Clearance OUTPUT;
+
+    SELECT rr.RequestID, u.Username, rr.CurrentRole, rr.RequestedRole,
+           rr.Reason, rr.RequestDate, rr.Status
+    FROM dbo.RoleRequests rr
+    JOIN dbo.Users u ON u.UserID = rr.UserID
+    WHERE rr.Status = N'Pending'
+    ORDER BY rr.RequestDate;
+END;
+GO
+
+---------------<< 7.4 approve / deny (Admin only) >>----------------
+CREATE PROCEDURE dbo.sp_RoleRequest_Review
+    @UserID    INT,                  -- الأدمن
+    @RequestID INT,
+    @Decision  NVARCHAR(10)          -- 'Approved' أو 'Denied'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @Role NVARCHAR(20), @Clearance INT;
+    EXEC dbo.sp_Rbac_Check @UserID, N'Users_Manage', @Role OUTPUT, @Clearance OUTPUT;
+
+    IF @Decision NOT IN (N'Approved', N'Denied')
+        THROW 51015, N'Decision must be Approved or Denied.', 1;
+
+    -- التحقق قبل ما نفتح transaction
+    DECLARE @TargetUser INT, @NewRole NVARCHAR(20);
+    SELECT @TargetUser = UserID, @NewRole = RequestedRole
+    FROM dbo.RoleRequests
+    WHERE RequestID = @RequestID AND Status = N'Pending';
+
+    IF @TargetUser IS NULL
+        THROW 51016, N'Request not found or already reviewed.', 1;
+
+    BEGIN TRY
+        BEGIN TRAN;
+
+            -- لو موافقة: نغيّر الـ Role. لو رفض: الـ Role زي ما هو.
+            IF @Decision = N'Approved'
+                UPDATE dbo.Users SET Role = @NewRole WHERE UserID = @TargetUser;
+
+            UPDATE dbo.RoleRequests
+            SET Status = @Decision, ReviewedBy = @UserID, ReviewDate = GETDATE()
+            WHERE RequestID = @RequestID;
+
+        COMMIT;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK;
+        THROW;
+    END CATCH
+END;
+GO
+
+
+--------------------------------------------------------------------------------
+-- 8. GRANT / DENY / REVOKE   (keep this section LAST)
 --------------------------------------------------------------------------------
 
----------------<< 7.0 cleanup of the earlier practice exercise (safe if nothing to remove) >>----------------
+---------------<< 8.0 cleanup of the earlier practice exercise (safe if nothing to remove) >>----------------
 REVOKE SELECT ON dbo.Courses FROM SRMS_Student;
 GO
 
----------------<< 7.1 DENY: no direct access to the tables >>----------------
+---------------<< 8.1 DENY: no direct access to the tables >>----------------
 DENY SELECT, INSERT, UPDATE, DELETE ON SCHEMA::dbo
     TO SRMS_Admin, SRMS_Instructor, SRMS_TA, SRMS_Student, SRMS_Guest;
 GO
 
----------------<< 7.2 GRANT EXECUTE: each role gets its own procedures >>----------------
+---------------<< 8.2 GRANT EXECUTE: each role gets its own procedures >>----------------
 -- معلومات الكورسات العامة: الكل
 GRANT EXECUTE ON dbo.sp_Course_PublicInfo TO SRMS_Admin, SRMS_Instructor, SRMS_TA, SRMS_Student, SRMS_Guest;
 
@@ -498,7 +618,14 @@ GRANT EXECUTE ON dbo.sp_Attendance_Edit TO SRMS_Admin, SRMS_Instructor, SRMS_TA;
 GRANT EXECUTE ON dbo.sp_Users_Manage TO SRMS_Admin;
 GO
 
----------------<< 7.3 explicit DENY EXECUTE on sensitive procedures >>----------------
+-- طلبات الترقية (Part B)
+GRANT EXECUTE ON dbo.sp_RoleRequest_Submit      TO SRMS_Student, SRMS_TA;
+GRANT EXECUTE ON dbo.sp_RoleRequest_MyRequests  TO SRMS_Student, SRMS_TA;
+GRANT EXECUTE ON dbo.sp_RoleRequest_ListPending TO SRMS_Admin;
+GRANT EXECUTE ON dbo.sp_RoleRequest_Review      TO SRMS_Admin;
+GO
+
+---------------<< 8.3 explicit DENY EXECUTE on sensitive procedures >>----------------
 DENY EXECUTE ON dbo.sp_Profile_View TO SRMS_Guest;
 DENY EXECUTE ON dbo.sp_Profile_Edit TO SRMS_Student, SRMS_Guest;
 
@@ -509,177 +636,15 @@ DENY EXECUTE ON dbo.sp_Attendance_View TO SRMS_Guest;
 DENY EXECUTE ON dbo.sp_Attendance_Edit TO SRMS_Student, SRMS_Guest;
 
 DENY EXECUTE ON dbo.sp_Users_Manage TO SRMS_Instructor, SRMS_TA, SRMS_Student, SRMS_Guest;
+DENY EXECUTE ON dbo.sp_RoleRequest_Submit      TO SRMS_Admin, SRMS_Instructor, SRMS_Guest;
+DENY EXECUTE ON dbo.sp_RoleRequest_MyRequests  TO SRMS_Admin, SRMS_Instructor, SRMS_Guest;
+DENY EXECUTE ON dbo.sp_RoleRequest_ListPending TO SRMS_Instructor, SRMS_TA, SRMS_Student, SRMS_Guest;
+DENY EXECUTE ON dbo.sp_RoleRequest_Review      TO SRMS_Instructor, SRMS_TA, SRMS_Student, SRMS_Guest;
 GO
 
----------------<< 7.4 REVOKE example >>----------------
+---------------<< 8.4 REVOKE example >>----------------
 -- REVOKE بيشيل الـ DENY (الوضع يرجع "مفيش حاجة") وبعدين نرجّع الـ DENY
 REVOKE EXECUTE ON dbo.sp_Users_Manage FROM SRMS_Guest;
 GO
 DENY EXECUTE ON dbo.sp_Users_Manage TO SRMS_Guest;
-GO
------------<<< tests >>>---------------------------
-USE SRMS_DB;
-GO
-
-DECLARE @s1 INT = (SELECT UserID FROM dbo.Users WHERE Username = N'student1');
-
--- T1: Student -> sp_Grades_Edit   المتوقع: error 229 (الـ Role ممنوع من الـ procedure نفسها)
-EXECUTE AS USER = N'u_SRMS_Student';
-BEGIN TRY
-    EXEC dbo.sp_Grades_Edit @s1, 1001, 101, 95;
-    PRINT 'FAIL: allowed';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-GO
----------------------<<< tests >>>------------------------
-USE SRMS_DB;
-GO
-
-DECLARE @admin INT = (SELECT UserID FROM dbo.Users WHERE Username = N'admin1');
-DECLARE @inst  INT = (SELECT UserID FROM dbo.Users WHERE Username = N'instructor1');
-DECLARE @ta    INT = (SELECT UserID FROM dbo.Users WHERE Username = N'ta1');
-DECLARE @guest INT = (SELECT UserID FROM dbo.Users WHERE Username = N'guest1');
-
--- T2: TA -> sp_Grades_View   المتوقع: Error 229
-EXECUTE AS USER = N'u_SRMS_TA';
-BEGIN TRY
-    EXEC dbo.sp_Grades_View @UserID = @ta;
-    PRINT 'FAIL: allowed';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T2 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T3: Instructor -> sp_Users_Manage   المتوقع: Error 229
-EXECUTE AS USER = N'u_SRMS_Instructor';
-BEGIN TRY
-    EXEC dbo.sp_Users_Manage @UserID = @inst, @Action = N'List';
-    PRINT 'FAIL: allowed';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T3 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T4: Admin -> sp_Users_Manage List   المتوقع: جدول فيه 10 مستخدمين
-EXECUTE AS USER = N'u_SRMS_Admin';
-BEGIN TRY
-    EXEC dbo.sp_Users_Manage @UserID = @admin, @Action = N'List';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T4 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T5: Guest -> sp_Course_PublicInfo   المتوقع: 3 كورسات
-EXECUTE AS USER = N'u_SRMS_Guest';
-BEGIN TRY
-    EXEC dbo.sp_Course_PublicInfo @UserID = @guest;
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T5 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-GO
-USE SRMS_DB;
-GO
-
-DECLARE  @admin INT = (SELECT UserID FROM dbo.Users WHERE Username = N'admin1');
-DECLARE @guest INT = (SELECT UserID FROM dbo.Users WHERE Username = N'guest1');
-DECLARE @s1    INT = (SELECT UserID FROM dbo.Users WHERE Username = N'student1');
-
-
--- T6: Guest -> sp_Profile_View   المتوقع: Error 229
-EXECUTE AS USER = N'u_SRMS_Guest';
-BEGIN TRY
-    EXEC dbo.sp_Profile_View @UserID = @guest;
-    PRINT 'FAIL: allowed';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T6 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T7: Student1 -> sp_Attendance_View   المتوقع: حضور student1 هو بس
-EXECUTE AS USER = N'u_SRMS_Student';
-BEGIN TRY
-    EXEC dbo.sp_Attendance_View @UserID = @s1;
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T7 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T8: Student -> SELECT مباشر على Grades   المتوقع: Error 229
-EXECUTE AS USER = N'u_SRMS_Student';
-BEGIN TRY
-    SELECT * FROM dbo.Grades;
-    PRINT 'FAIL: allowed';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T8 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T9: connection بتاع Student بيبعت UserID بتاع Admin   المتوقع: Error 50001
-EXECUTE AS USER = N'u_SRMS_Student';
-BEGIN TRY
-    EXEC dbo.sp_Grades_View @UserID = @admin;
-    PRINT 'FAIL: allowed';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T9 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T10: Student1 -> sp_Grades_View   المتوقع: درجاته المنشورة بس (Published = 1)
-EXECUTE AS USER = N'u_SRMS_Student';
-BEGIN TRY
-    EXEC dbo.sp_Grades_View @UserID = @s1;
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T10 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-GO
-
-USE SRMS_DB;
-GO
-
-DECLARE @ta   INT = (SELECT UserID FROM dbo.Users WHERE Username = N'ta1');
-DECLARE @inst INT = (SELECT UserID FROM dbo.Users WHERE Username = N'instructor1');
-
--- T11: TA يعدل حضور كورس 103 (مش معيّن عليه)   المتوقع: Error 50001
-EXECUTE AS USER = N'u_SRMS_TA';
-BEGIN TRY
-    EXEC dbo.sp_Attendance_Edit @UserID = @ta, @StudentID = 1001, @CourseID = 103, @Status = 1;
-    PRINT 'FAIL: allowed';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T11 Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- T12: Instructor يدخل درجة في كورسه   المتوقع: ينجح
-EXECUTE AS USER = N'u_SRMS_Instructor';
-BEGIN TRY
-    EXEC dbo.sp_Grades_Edit @UserID = @inst, @StudentID = 1001, @CourseID = 101, @GradeValue = 81, @Published = 1;
-    PRINT 'T12 OK: grade updated';
-END TRY
-BEGIN CATCH
-    PRINT CONCAT('T12 FAIL Error ', ERROR_NUMBER(), ': ', ERROR_MESSAGE());
-END CATCH
-REVERT;
-
--- تأكيد إن التعديل حصل (كـ sa)
-SELECT StudentID, CourseID, GradeValue FROM dbo.Grades WHERE StudentID = 1001 AND CourseID = 101;
-
--- رجّعي الدرجة لقيمتها الأصلية (80)
-EXECUTE AS USER = N'u_SRMS_Instructor';
-EXEC dbo.sp_Grades_Edit @UserID = @inst, @StudentID = 1001, @CourseID = 101, @GradeValue = 80, @Published = 1;
-REVERT;
 GO
