@@ -1,0 +1,121 @@
+--- original/sp_Course_PublicInfo
++++ integrated/sp_Course_PublicInfo
+@@ -7,0 +8,2 @@
++    -- [MLS] No Read Up (table level here, row level in the MLS_Courses_*View views)
++    EXEC dbo.sp_MLS_EnforceReadTable @UserID, N'Courses';
+@@ -10 +12,4 @@
+-    FROM dbo.Courses;
++    FROM (SELECT * FROM dbo.MLS_Courses_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.Courses
++          UNION ALL SELECT * FROM dbo.MLS_Courses_ConfidentialView WHERE @Clearance = 1
++          UNION ALL SELECT * FROM dbo.MLS_Courses_SecretView WHERE @Clearance = 2
++          UNION ALL SELECT * FROM dbo.MLS_Courses_TopSecretView WHERE @Clearance = 3) AS c;
+--- original/sp_Profile_View
++++ integrated/sp_Profile_View
+@@ -8 +8,7 @@
+-    -- TODO MLS / Flow
++    -- [MLS] No Read Up: the table holding this role's profile must not be above the user's clearance
++    DECLARE @MlsTable NVARCHAR(50) = CASE @Role WHEN N'Student'    THEN N'Students'
++                                                WHEN N'Instructor' THEN N'Instructors'
++                                                WHEN N'TA'         THEN N'TAs'
++                                                ELSE N'Users' END;
++    EXEC dbo.sp_MLS_EnforceReadTable @UserID, @MlsTable;
++    -- TODO Inference / Flow (other modules)
+@@ -17 +23,4 @@
+-        FROM dbo.Students
++        FROM (SELECT * FROM dbo.MLS_Students_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.Students
++              UNION ALL SELECT * FROM dbo.MLS_Students_ConfidentialView WHERE @Clearance = 1
++              UNION ALL SELECT * FROM dbo.MLS_Students_SecretView WHERE @Clearance = 2
++              UNION ALL SELECT * FROM dbo.MLS_Students_TopSecretView WHERE @Clearance = 3) AS s
+@@ -21 +30,4 @@
+-        FROM dbo.Instructors
++        FROM (SELECT * FROM dbo.MLS_Instructors_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.Instructors
++              UNION ALL SELECT * FROM dbo.MLS_Instructors_ConfidentialView WHERE @Clearance = 1
++              UNION ALL SELECT * FROM dbo.MLS_Instructors_SecretView WHERE @Clearance = 2
++              UNION ALL SELECT * FROM dbo.MLS_Instructors_TopSecretView WHERE @Clearance = 3) AS i
+@@ -25 +37,4 @@
+-        FROM dbo.TAs
++        FROM (SELECT * FROM dbo.MLS_TAs_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.TAs
++              UNION ALL SELECT * FROM dbo.MLS_TAs_ConfidentialView WHERE @Clearance = 1
++              UNION ALL SELECT * FROM dbo.MLS_TAs_SecretView WHERE @Clearance = 2
++              UNION ALL SELECT * FROM dbo.MLS_TAs_TopSecretView WHERE @Clearance = 3) AS t
+@@ -29 +44,4 @@
+-        FROM dbo.Users
++        FROM (SELECT * FROM dbo.MLS_Users_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.Users
++              UNION ALL SELECT * FROM dbo.MLS_Users_ConfidentialView WHERE @Clearance = 1
++              UNION ALL SELECT * FROM dbo.MLS_Users_SecretView WHERE @Clearance = 2
++              UNION ALL SELECT * FROM dbo.MLS_Users_TopSecretView WHERE @Clearance = 3) AS u
+--- original/sp_Grades_View
++++ integrated/sp_Grades_View
+@@ -8 +8,3 @@
+-    -- TODO MLS (No Read Up) / Inference / Flow
++    -- [MLS] No Read Up (table level here, row level in the MLS_Grades_*View views)
++    EXEC dbo.sp_MLS_EnforceReadTable @UserID, N'Grades';
++    -- TODO Inference / Flow (other modules)
+@@ -16 +18,4 @@
+-    FROM dbo.Grades g
++    FROM (SELECT * FROM dbo.MLS_Grades_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.Grades
++          UNION ALL SELECT * FROM dbo.MLS_Grades_ConfidentialView WHERE @Clearance = 1
++          UNION ALL SELECT * FROM dbo.MLS_Grades_SecretView WHERE @Clearance = 2
++          UNION ALL SELECT * FROM dbo.MLS_Grades_TopSecretView WHERE @Clearance = 3) AS g
+--- original/sp_Attendance_View
++++ integrated/sp_Attendance_View
+@@ -9 +9,3 @@
+-    -- TODO MLS (No Read Up) / Inference / Flow
++    -- [MLS] No Read Up (table level here, row level in the MLS_Attendance_*View views)
++    EXEC dbo.sp_MLS_EnforceReadTable @UserID, N'Attendance';
++    -- TODO Inference / Flow (other modules)
+@@ -17 +19,4 @@
+-    FROM dbo.Attendance a
++    FROM (SELECT * FROM dbo.MLS_Attendance_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.Attendance
++          UNION ALL SELECT * FROM dbo.MLS_Attendance_ConfidentialView WHERE @Clearance = 1
++          UNION ALL SELECT * FROM dbo.MLS_Attendance_SecretView WHERE @Clearance = 2
++          UNION ALL SELECT * FROM dbo.MLS_Attendance_TopSecretView WHERE @Clearance = 3) AS a
+--- original/sp_Profile_Edit
++++ integrated/sp_Profile_Edit
+@@ -10 +10,6 @@
+-    -- TODO MLS (No Write Down) / Flow
++    -- [MLS] No Write Down: target = the table this role's profile is stored in
++    DECLARE @MlsTable NVARCHAR(50) = CASE @Role WHEN N'Instructor' THEN N'Instructors'
++                                                WHEN N'TA'         THEN N'TAs' END;
++    IF @MlsTable IS NOT NULL
++        EXEC dbo.sp_MLS_EnforceWriteTable @UserID, @MlsTable;
++    -- TODO Flow (other modules)
+--- original/sp_Grades_Edit
++++ integrated/sp_Grades_Edit
+@@ -12 +12,6 @@
+-    -- TODO MLS (No Write Down) / Flow
++    -- [MLS] No Write Down: target = the existing grade row, or the Grades table level for a new row
++    DECLARE @MlsLvl INT = ISNULL((SELECT ClearanceLevel FROM dbo.Grades
++                                  WHERE StudentID = @StudentID AND CourseID = @CourseID),
++                                 dbo.fn_MLS_TableLevel(N'Grades'));
++    EXEC dbo.sp_MLS_EnforceWrite @UserID, N'Grades', @MlsLvl;
++    -- TODO Flow (other modules)
+--- original/sp_Attendance_Edit
++++ integrated/sp_Attendance_Edit
+@@ -13 +13,6 @@
+-    -- TODO MLS (No Write Down) / Flow
++    -- [MLS] No Write Down: target = the existing attendance row, or the Attendance table level for a new row
++    DECLARE @MlsLvl INT = ISNULL((SELECT ClearanceLevel FROM dbo.Attendance
++                                  WHERE AttendanceID = @AttendanceID),
++                                 dbo.fn_MLS_TableLevel(N'Attendance'));
++    EXEC dbo.sp_MLS_EnforceWrite @UserID, N'Attendance', @MlsLvl;
++    -- TODO Flow (other modules)
+--- original/sp_Users_Manage
++++ integrated/sp_Users_Manage
+@@ -17,0 +18,10 @@
++    -- [MLS] Users is Top Secret: List = No Read Up, every other action = No Write Down
++    IF @Action = N'List'
++    BEGIN
++        EXEC dbo.sp_MLS_EnforceReadTable @UserID, N'Users';
++    END
++    ELSE IF @Action IN (N'Add', N'SetRole', N'SetClearance', N'Delete')
++    BEGIN
++        EXEC dbo.sp_MLS_EnforceWriteTable @UserID, N'Users';
++    END
++
+@@ -22 +32,4 @@
+-        FROM dbo.Users
++        FROM (SELECT * FROM dbo.MLS_Users_PublicView WHERE @Clearance = 0   -- [MLS] was: dbo.Users
++              UNION ALL SELECT * FROM dbo.MLS_Users_ConfidentialView WHERE @Clearance = 1
++              UNION ALL SELECT * FROM dbo.MLS_Users_SecretView WHERE @Clearance = 2
++              UNION ALL SELECT * FROM dbo.MLS_Users_TopSecretView WHERE @Clearance = 3) AS u
