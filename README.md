@@ -1,7 +1,7 @@
 # Access Control (RBAC) - Module 02
 
 Owner: Alaa. Files: `sql/02_rbac.sql` (includes Part B, role requests), `sql/tests/02_rbac_tests.sql`, `sql/tests/02_rbac_permissions_demo.sql`.
-Run order: `01_schema` then `02_rbac` then the other modules, then `99_seed_data`. The script can be run more than once.
+Run order: `01_schema`, `02_rbac`, `99_seed_data`, `03_mls`, `03a`, `03b`, `04_inference`, `05_flow_control`, `06_encryption`. The tests run after `03b`. The script can be run more than once.
 
 ## 1. Design in one paragraph
 
@@ -17,7 +17,9 @@ The database has five roles. No role can read or write the tables directly (`DEN
 | srms_student | u_SRMS_Student | SRMS_Student |
 | srms_guest | u_SRMS_Guest | SRMS_Guest |
 
-SQL authentication only (the server runs in Docker on Linux). The passwords are development passwords and are in `02_rbac.sql`. Real application users are rows in `dbo.Users`.
+SQL authentication only (the server runs in Docker on Linux). Real application users are rows in `dbo.Users`.
+
+Development passwords (experimental only, written in `02_rbac.sql`, created with `CHECK_POLICY = OFF`): srms_admin `Admin@1234`, srms_instructor `Instructor@1234`, srms_ta `Ta@1234`, srms_student `Student@1234`, srms_guest `Guest@1234`. The repository must stay Private.
 
 ## 3. Permission matrix
 
@@ -30,6 +32,10 @@ SQL authentication only (the server runs in Docker on Linux). The passwords are 
 | Grades_Edit | yes | yes | no | no | no |
 | Attendance_View | yes | yes | yes | yes | no |
 | Attendance_Edit | yes | yes | yes | no | no |
+| Students_View | yes | yes (own courses) | yes (assigned courses) | no | no |
+| Grades_Average | yes | yes | no | yes | no |
+| Students_ViewAssigned | no | no | yes | no | no |
+| Grades_ViewPublished | no | no | no | yes | no |
 | Users_Manage | yes | no | no | no | no |
 | RoleRequest_Submit | no | no | yes | yes | no |
 
@@ -43,6 +49,7 @@ Row-level scope is applied inside the procedures: a Student sees only their own 
 | sp_Course_PublicInfo | Public course information, all roles |
 | sp_Profile_View | Own profile |
 | sp_Profile_Edit | Instructor or TA edits own name and email |
+| sp_Students_View | Students by role scope: Admin all, Instructor own courses, TA assigned courses |
 | sp_Grades_View | Grades by role scope |
 | sp_Grades_Edit | Insert or update a grade (Instructor: own courses only) |
 | sp_Attendance_View | Attendance by role scope, optional course filter |
@@ -81,6 +88,8 @@ The 51xxx codes are not in the constants file yet and need to be added by the co
 
 ## 7. Tests
 
+The commented version is for study. The files in `clean/` have no comments and are the ones used in the repo. Expected results: `RBAC_Tests_Expected.md`. The tests change data (T12 and Part B), so after any incomplete run, run `99_seed_data.sql` again.
+
 Run `sql/tests/02_rbac_tests.sql` (select all, then execute). Each test uses `EXECUTE AS USER` and ends with `REVERT`.
 
 | # | Case | Expected |
@@ -98,10 +107,11 @@ Run `sql/tests/02_rbac_tests.sql` (select all, then execute). Each test uses `EX
 | 11 | TA edits attendance of an unassigned course | Error 50001 |
 | 12 | Instructor enters a grade in own course | success |
 
-All 12 passed on the seed data. Tests 13 to 21 cover Part B (role requests). Screenshots: add them under `docs/screenshots/`.
+All 12 passed on the seed data. Tests 13 to 21 cover Part B (role requests), and tests 22 to 25 cover sp_Students_View. Screenshots: add them under `docs/screenshots/`.
 
 ## 8. Notes for the GUI
 
+- Error range owned by this module: 50001 and 51002 to 51016.
 - Send `@UserID` of the logged-in user as the first parameter of every procedure.
 - Show or hide screens by role, but never rely on that for security. The database enforces it.
 - Connect with the login that matches the user's role (for example `srms_student` for a Student).
@@ -109,5 +119,4 @@ All 12 passed on the seed data. Tests 13 to 21 cover Part B (role requests). Scr
 ## 9. Open points
 
 - Owner of `sp_Auth_Login`.
-- A procedure for the TA to see the students of their courses.
 - An approved upgrade changes only `Users.Role`. It does not set `TAID` or `InstructorID`, so a newly approved TA or Instructor has no course scope until an Admin links them.
